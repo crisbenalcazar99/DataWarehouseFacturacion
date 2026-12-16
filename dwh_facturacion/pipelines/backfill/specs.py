@@ -19,8 +19,8 @@ Las filas con la columna del watermark en NULL tambien se revisan: el incrementa
 Solo contabilidad (rencon, enccon) usa sync_deletes: los asientos eliminados en Fenix
 tambien se quitan de Bronze, para que fact_cuentas quede igual al origen. Facturacion no
 borra nada (sus exclusiones se manejan con features.facturas_excluidas), pero si compara
-la fecha de emision (row_hash) y corrige en Bronze los documentos a los que Fenix les
-cambio la emision.
+la fecha de emision y los montos (row_hash) y corrige en Bronze los documentos a los que
+Fenix les cambio la emision o los valores (p.ej. anulaciones que dejan la linea en cero).
 
 Contabilidad tambien compara VALORES (row_hash), no solo claves, y revisa todo el ano
 fiscal abierto (fiscal_year_window), no solo lookback_days: contabilidad edita y rehace
@@ -43,9 +43,13 @@ FACTURAS_SPEC = ReconciliationSpec(
         SELECT
             f.numfac,
             DATE(f.emision) AS fecha_ref,
-            CAST(CONV(LEFT(MD5(
-                COALESCE(DATE_FORMAT(f.emision, '%Y-%m-%d'), '')
-            ), 15), 16, 10) AS UNSIGNED) AS row_hash
+            CAST(CONV(LEFT(MD5(CONCAT_WS('|',
+                COALESCE(DATE_FORMAT(f.emision, '%Y-%m-%d'), ''),
+                COALESCE(CAST(ROUND(f.subtotal * 100) AS SIGNED), ''),
+                COALESCE(CAST(ROUND(f.desc0 * 100) AS SIGNED), ''),
+                COALESCE(CAST(ROUND(f.total_iva * 100) AS SIGNED), ''),
+                COALESCE(CAST(ROUND(f.total * 100) AS SIGNED), '')
+            )), 15), 16, 10) AS UNSIGNED) AS row_hash
         FROM security_data.facturas f
         WHERE f.emision >= :cutoff
           AND (f.fecha_hora <= :watermark OR f.fecha_hora IS NULL)
@@ -82,14 +86,19 @@ FACTURAS_SPEC = ReconciliationSpec(
         "subtotal", "desc0", "total_iva", "total", "codven", "emision", "fecha_hora",
     ),
     clean_special_chars_cols=("codven",),
-    # Solo la fecha de emision: Fenix mueve `emision` de facturas y NC ya cargadas sin tocar
-    # fecha_hora (sep-2026: 12 NC; oct-2026: 61 docs dentro del mes y 26 de oct a nov), y
-    # el incremental (fecha_hora > max) no lo ve. Los totales no se comparan: gold se arma
-    # desde tranfac, que no esta en el backfill.
+    # Fecha de emision y montos: Fenix cambia ambos en documentos ya cargados sin tocar
+    # fecha_hora, y el incremental (fecha_hora > max) no lo ve. Emision: sep-2026 12 NC,
+    # oct-2026 61 docs dentro del mes y 26 de oct a nov. Montos: dic-2026, 7 lineas anuladas
+    # que Fenix dejo en cero (subtotal/desc0/total_iva/total) y que en bronze/silver
+    # seguian con el valor original. Montos en centavos enteros (decimal(20,8) en Fenix).
     bronze_row_hash_expr="""
-        ('x' || LEFT(MD5(
-            COALESCE(TO_CHAR(emision, 'YYYY-MM-DD'), '')
-        ), 15))::bit(60)::bigint
+        ('x' || LEFT(MD5(CONCAT_WS('|',
+            COALESCE(TO_CHAR(emision, 'YYYY-MM-DD'), ''),
+            COALESCE(ROUND(subtotal * 100)::bigint::text, ''),
+            COALESCE(ROUND(desc0 * 100)::bigint::text, ''),
+            COALESCE(ROUND(total_iva * 100)::bigint::text, ''),
+            COALESCE(ROUND(total * 100)::bigint::text, '')
+        )), 15))::bit(60)::bigint
     """,
 )
 
