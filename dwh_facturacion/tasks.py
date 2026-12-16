@@ -58,6 +58,7 @@ from dwh_facturacion.pipelines.bronze.bronze_codigos_pipeline import BronzeCodig
 from dwh_facturacion.pipelines.bronze.bronze_rencon_pipeline import BronzeRenconPipeline
 from dwh_facturacion.pipelines.bronze.bronze_enccon_pipeline import BronzeEnconPipeline
 from dwh_facturacion.pipelines.backfill.reconciliation_pipeline import ReconciliationPipeline
+from dwh_facturacion.pipelines.backfill.facturas_sin_detalle import facturas_sin_tranfac
 from dwh_facturacion.pipelines.backfill.specs import (
     FACTURAS_SPEC,
     CLIENTES_SPEC,
@@ -369,6 +370,17 @@ def run_backfill_enccon(
     """
     _ensure_runtime_configured()
     return ReconciliationPipeline(ENCCON_SPEC, lookback_days).run(db_alias)
+
+
+def run_check_facturas_sin_tranfac(lookback_days: int = 30) -> dict:
+    """Facturas de los últimos `lookback_days` días que en Fenix no tienen líneas en
+    tranfac: no suman en gold y explican la diferencia Fenix vs Quanta. Solo lee, no
+    corrige nada. Ver dwh_facturacion.pipelines.backfill.facturas_sin_detalle.
+
+    Retorna {"desde": str, "subtotal": float, "facturas": [...]}.
+    """
+    _ensure_runtime_configured()
+    return facturas_sin_tranfac(lookback_days)
 
 
 # ---------------------------------------------------------------------------
