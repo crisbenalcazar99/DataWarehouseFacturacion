@@ -87,9 +87,12 @@ parsed_facturas AS (
         cf_0.fecha_emision,
         cf_0.hora_emision,
 
+        -- Acepta typos de Fenix: CODDESCUENTO, COD DESCUENTO, CODESCUENTO, CONDESCUENTO.
+        -- No acepta 'CON DESCUENTO' (texto libre) ni 'CODIGODESCUENTO' (formato 2024).
+        -- Quita la puntuación final ('ALIANZA-SD10,').
         COALESCE(
             NULLIF(
-                substring(cf_0.comentario_2 FROM 'COD ?DESCUENTO\s+(\S+)'),
+                RTRIM(substring(cf_0.comentario_2 FROM 'CO(?:D ?D|N?D)ESCUENTO\s+(\S+)'), ',.;'),
                 ''
             ),
             'SIN CODIGO DE DESCUENTO'
