@@ -141,9 +141,10 @@ models:
         description: |
           Segundo campo de comentario de la factura, convertido a mayúsculas.
 
-          Contiene el código de descuento con el formato `'CODDESCUENTO <codigo>'`. También puede
-          contener el texto `'RENOVACION'`, que se usa para identificar ventas de renovación en la
-          lógica de clasificación del grupo COMERCIAL.
+          Contiene el código de descuento con el formato `'CODDESCUENTO <codigo>'` (también se acepta
+          la variante con espacio `'COD DESCUENTO <codigo>'`, presente ocasionalmente por error de
+          digitación en Fenix). También puede contener el texto `'RENOVACION'`, que se usa para
+          identificar ventas de renovación en la lógica de clasificación del grupo COMERCIAL.
 
       - name: comentario_3
         description: |
@@ -163,7 +164,8 @@ models:
       - name: codigo_descuento
         description: |
           Código de descuento extraído del campo `comentario_2`. Se parsea buscando el patrón
-          `'CODDESCUENTO <codigo>'`.
+          `'CODDESCUENTO <codigo>'`, aceptando también la variante con espacio
+          `'COD DESCUENTO <codigo>'`.
 
           Si no se encuentra ningún código, se asigna `'SIN CODIGO DE DESCUENTO'`.
 
@@ -188,6 +190,9 @@ models:
 
       - name: fecha_emision
         description: "Fecha de emisión de la factura en formato DATE. Extraída del campo `emision` del origen."
+
+      - name: hora_emision
+        description: "Hora de emisión (TIME, HH:MM:SS). Extraída del campo `fecha_hora` del origen."
 
       - name: id_sucursal
         description: |
@@ -391,8 +396,9 @@ models:
       **Clasificación NUEVO / RENOVACION:**
       - `NUEVO`: el trámite corresponde a la primera aprobación del producto para ese solicitante.
       - `RENOVACION`: existen aprobaciones anteriores del mismo producto para el mismo solicitante.
-      - La partición para la primera aprobación usa `cedula` para FIRMA y `ruc_aux` para SF.
-        A partir del 2026-04-09 la partición también considera el tipo de `producto`.
+      - La partición para la primera aprobación usa `cedula, producto` para FIRMA y `ruc_aux, producto`
+        para SF, de modo que un cliente antiguo de un producto (p.ej. FIRMA) que adquiere el otro
+        producto (p.ej. SF) por primera vez se clasifica como `NUEVO` para ese producto.
 
       **Deduplicación:** Por `serial_firma` se conserva el registro en estado `APROBADO` si existe;
       de lo contrario, el más reciente por `fecha_aprobacion`.
@@ -439,8 +445,8 @@ models:
           Tipo de producto del trámite, normalizado a dos valores.
 
           - `'FIRMA'`: firma digital. Incluye los valores de origen `'EMISION'` y `'RENOVACION'`.
-          - `'SF'`: sistema de facturación electrónica. Incluye `'EMISION SF SIN FIRMA'`, `'SF SIN FIRMA'`,
-            `'SF CON FIRMA'`, `'RENOVACION SF'`, `'EMISION SF'`.
+          - `'SF'`: sistema de facturación electrónica. Incluye `'EMISION SF SIN FIRMA'`, `'RENOVACION SF SIN FIRMA'`,
+            `'SF SIN FIRMA'`, `'SF CON FIRMA'`, `'RENOVACION SF'`, `'EMISION SF'`.
 
       - name: grupo_vendedor
         description: |
@@ -463,9 +469,9 @@ models:
           referencia para determinar si un trámite es NUEVO o RENOVACION.
 
           - Para FIRMA: mínimo de `fecha_aprobacion` donde `estado = 'APROBADO'`, particionado por
-            `cedula` (y `producto` desde 2026-04-09).
+            `cedula, producto`.
           - Para SF: mínimo de `fecha_aprobacion` donde `estado = 'APROBADO'`, particionado por
-            `ruc_aux` (y `producto` desde 2026-04-09).
+            `ruc_aux, producto`.
 
       - name: tipo_venta
         description: |
@@ -474,3 +480,43 @@ models:
           - `'NUEVO'`: primera aprobación del producto para el solicitante.
           - `'RENOVACION'`: aprobaciones subsiguientes.
           - `'N/A'`: casos borde donde la fecha del trámite coincide exactamente con la primera aprobación.
+
+  - name: dbt_fenix_rencon
+    description: |
+      Modelo de la capa Silver con los rubros de asientos contables provenientes de
+      Fenix (security_data.rencon). Alimenta, junto con dbt_fenix_enccon, el modelo
+      gold fact_estado_resultados.
+    columns:
+      - name: id_sec
+        description: "Llave primaria del rubro, proviene directamente del origen (Fenix)."
+        tests:
+          - unique
+          - not_null
+      - name: codigo_cuenta
+        description: "Código de cuenta contable del rubro (TRIM de codcta)."
+      - name: importe
+        description: "Monto del rubro contable."
+      - name: codigo_asiento
+        description: "Código del asiento contable al que pertenece el rubro (TRIM de codasi), cruza con dbt_fenix_enccon.codigo_asiento."
+      - name: fecha_asiento
+        description: "Fecha contable del rubro (fecasi)."
+
+  - name: dbt_fenix_enccon
+    description: |
+      Modelo de la capa Silver con los encabezados de asientos contables provenientes
+      de Fenix (security_data.enccon). Alimenta, junto con dbt_fenix_rencon, el modelo
+      gold fact_estado_resultados.
+    columns:
+      - name: id_codasi
+        description: "Llave primaria del encabezado de asiento, proviene directamente del origen (Fenix)."
+        tests:
+          - unique
+          - not_null
+      - name: codigo_asiento
+        description: "Código único del asiento contable (TRIM de codasi), cruza con dbt_fenix_rencon.codigo_asiento."
+        tests:
+          # fact_cuentas une rencon con enccon solo por codigo_asiento: si se repitiera,
+          # los importes de ese asiento se duplicarian.
+          - unique
+      - name: fecha_asiento
+        description: "Fecha contable del asiento (fecasi)."

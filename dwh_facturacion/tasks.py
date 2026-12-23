@@ -55,8 +55,17 @@ from dwh_facturacion.pipelines.bronze.bronze_vendedores_pipeline import BronzeVe
 from dwh_facturacion.pipelines.bronze.bronze_tranfac_pipeline import BronzeTranfacPipeline
 from dwh_facturacion.pipelines.bronze.bronze_articulos_pipeline import BronzeArticulosPipeline
 from dwh_facturacion.pipelines.bronze.bronze_codigos_pipeline import BronzeCodigosPipeline
-
-from airflow.hooks.base import BaseHook
+from dwh_facturacion.pipelines.bronze.bronze_rencon_pipeline import BronzeRenconPipeline
+from dwh_facturacion.pipelines.bronze.bronze_enccon_pipeline import BronzeEnconPipeline
+from dwh_facturacion.pipelines.backfill.reconciliation_pipeline import ReconciliationPipeline
+from dwh_facturacion.pipelines.backfill.facturas_sin_detalle import facturas_sin_tranfac
+from dwh_facturacion.pipelines.backfill.specs import (
+    FACTURAS_SPEC,
+    CLIENTES_SPEC,
+    VENDEDORES_SPEC,
+    RENCON_SPEC,
+    ENCCON_SPEC,
+)
 
 import smtplib
 from datetime import datetime
@@ -86,13 +95,20 @@ def set_conn_map(conn_map: dict[str, str]) -> None:
     _CONN_MAP = conn_map
 
 
-def _get_app_config(db_alias: DBAliasType, run_mode: RunMode) -> AppConfig:
+def _ensure_runtime_configured() -> None:
+    """Inicializa el logger y, si el DAG llamó set_conn_map, inyecta las conexiones
+    de Airflow como env vars. Llamado por cada task (run_bronze_*, run_backfill_*)
+    antes de tocar cualquier base de datos."""
     global _LOGGER_INITIALIZED
     if not _LOGGER_INITIALIZED:
         setup_logger()
         _LOGGER_INITIALIZED = True
     if _CONN_MAP:
         configure_from_airflow_connections(_CONN_MAP)
+
+
+def _get_app_config(db_alias: DBAliasType, run_mode: RunMode) -> AppConfig:
+    _ensure_runtime_configured()
     return AppConfig(db_alias=db_alias, run_mode=run_mode)
 
 
@@ -114,7 +130,7 @@ def configure_from_airflow_connections(conn_map: dict[str, str]) -> None:
             "QUANTA":  "quanta_db",
         })
     """
-    
+    from airflow.hooks.base import BaseHook
 
     for prefix, conn_id in conn_map.items():
         conn = BaseHook.get_connection(conn_id)
@@ -232,6 +248,36 @@ def run_bronze_codigos(
 
 
 # ---------------------------------------------------------------------------
+# Bronze — CONTABILIDAD (Fenix)
+# ---------------------------------------------------------------------------
+
+def run_bronze_rencon(
+    db_alias: DBAliasType = "QUANTA",
+    run_mode: RunMode = RunMode.INCREMENTAL,
+) -> None:
+    """Carga la tabla bronze.fenix_rencon (rubros de asientos contables).
+
+    - INCREMENTAL: rubros nuevos desde el último id_sec cargado.
+    - INICIAL:     carga histórica completa desde FENIX a partir de 2024-01-01.
+    """
+    app_config = _get_app_config(db_alias, run_mode)
+    BronzeRenconPipeline(app_config).run()
+
+
+def run_bronze_enccon(
+    db_alias: DBAliasType = "QUANTA",
+    run_mode: RunMode = RunMode.INCREMENTAL,
+) -> None:
+    """Carga la tabla bronze.fenix_enccon (encabezados de asientos contables).
+
+    - INCREMENTAL: encabezados nuevos o modificados desde la última fecha cargada.
+    - INICIAL:     carga histórica completa desde FENIX a partir de 2024-01-01.
+    """
+    app_config = _get_app_config(db_alias, run_mode)
+    BronzeEnconPipeline(app_config).run()
+
+
+# ---------------------------------------------------------------------------
 # Bronze — CAMUNDA
 # ---------------------------------------------------------------------------
 
@@ -247,6 +293,94 @@ def run_bronze_operatividad(
 
     app_config = _get_app_config(db_alias, run_mode)
     BronzeOperatividadPipeline(app_config).run()
+
+
+# ---------------------------------------------------------------------------
+# Backfill / reconciliación
+# ---------------------------------------------------------------------------
+#
+# Red de seguridad para registros que el incremental regular nunca recoge (llegan a
+# Fenix "atrasados" respecto al watermark de fecha ya superado). No reemplaza al
+# incremental: corre aparte, ver dwh_facturacion.pipelines.backfill.reconciliation_pipeline.
+
+def run_backfill_facturas(
+    db_alias: DBAliasType = "QUANTA",
+    lookback_days: int = 30,
+) -> dict:
+    """Reconcilia facturas de los últimos `lookback_days` días entre Fenix y bronze.
+
+    Retorna {"keys": [numfac recuperados], "por_fecha": {fecha: n}, "watermark": str}
+    (keys vacía si no había nada que recuperar).
+    """
+    _ensure_runtime_configured()
+    return ReconciliationPipeline(FACTURAS_SPEC, lookback_days).run(db_alias)
+
+
+def run_backfill_clientes(
+    db_alias: DBAliasType = "QUANTA",
+    lookback_days: int = 30,
+) -> dict:
+    """Reconcilia clientes de los últimos `lookback_days` días entre Fenix y bronze.
+
+    Retorna {"keys": [codcli recuperados], "por_fecha": {fecha: n}, "watermark": str}
+    (keys vacía si no había nada que recuperar).
+    """
+    _ensure_runtime_configured()
+    return ReconciliationPipeline(CLIENTES_SPEC, lookback_days).run(db_alias)
+
+
+def run_backfill_vendedores(
+    db_alias: DBAliasType = "QUANTA",
+    lookback_days: int = 30,
+) -> dict:
+    """Reconcilia vendedores de los últimos `lookback_days` días entre Fenix y bronze.
+
+    Retorna {"keys": [codven recuperados], "por_fecha": {fecha: n}, "watermark": str}
+    (keys vacía si no había nada que recuperar).
+    """
+    _ensure_runtime_configured()
+    return ReconciliationPipeline(VENDEDORES_SPEC, lookback_days).run(db_alias)
+
+
+def run_backfill_rencon(
+    db_alias: DBAliasType = "QUANTA",
+    lookback_days: int = 30,
+) -> dict:
+    """Reconcilia rencon entre Fenix y bronze en todo el año fiscal abierto (o los últimos
+    `lookback_days` días si es más largo): recupera faltantes, actualiza los que
+    cambiaron de valor en Fenix y borra los eliminados.
+
+    Retorna {"keys": [id_sec recuperados], "por_fecha": {fecha: n}, "watermark": str,
+    "updated": [...], "updated_por_fecha": {...}, "deleted": [...], "deleted_por_fecha": {...}}.
+    """
+    _ensure_runtime_configured()
+    return ReconciliationPipeline(RENCON_SPEC, lookback_days).run(db_alias)
+
+
+def run_backfill_enccon(
+    db_alias: DBAliasType = "QUANTA",
+    lookback_days: int = 30,
+) -> dict:
+    """Reconcilia enccon entre Fenix y bronze en todo el año fiscal abierto (o los últimos
+    `lookback_days` días si es más largo): recupera faltantes, actualiza los que
+    cambiaron de valor en Fenix y borra los eliminados.
+
+    Retorna {"keys": [id_codasi recuperados], "por_fecha": {fecha: n}, "watermark": str,
+    "updated": [...], "updated_por_fecha": {...}, "deleted": [...], "deleted_por_fecha": {...}}.
+    """
+    _ensure_runtime_configured()
+    return ReconciliationPipeline(ENCCON_SPEC, lookback_days).run(db_alias)
+
+
+def run_check_facturas_sin_tranfac(lookback_days: int = 30) -> dict:
+    """Facturas de los últimos `lookback_days` días que en Fenix no tienen líneas en
+    tranfac: no suman en gold y explican la diferencia Fenix vs Quanta. Solo lee, no
+    corrige nada. Ver dwh_facturacion.pipelines.backfill.facturas_sin_detalle.
+
+    Retorna {"desde": str, "subtotal": float, "facturas": [...]}.
+    """
+    _ensure_runtime_configured()
+    return facturas_sin_tranfac(lookback_days)
 
 
 # ---------------------------------------------------------------------------

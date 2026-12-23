@@ -22,6 +22,59 @@ seeds:
         tests:
           - not_null
 
+  - name: contable_cuentas_especiales
+    description: >
+      Configuración anual de códigos de asiento (codasi) contables especiales usados
+      en el cálculo del estado de resultados (fact_estado_resultados): PROVISIONES y
+      REGULACIONES identifican el/los asiento(s) de cierre de cada año fiscal que se
+      excluyen del cálculo general y se tratan aparte (reversión al mes siguiente en
+      el caso de provisiones); CIERRE_DICIEMBRE identifica el asiento de cierre de
+      diciembre que se usa como override en VENTA ACTIVOS, COSTOS, GASTOS, OTROS
+      INGRESOS Y GASTOS y DEPRE/AMOR. Se debe actualizar cada cierre de año fiscal.
+    columns:
+      - name: anio
+        description: Año fiscal al que aplica la fila.
+        tests:
+          - not_null
+      - name: seccion
+        description: "Sección del estado de resultados a la que aplica: PROVISIONES, REGULACIONES o CIERRE_DICIEMBRE."
+        tests:
+          - not_null
+      - name: codasi
+        description: Código del asiento contable (security_data.enccon.codasi / rencon.codasi) especial para ese año/sección.
+        tests:
+          - not_null
+      - name: motivo
+        description: Descripción del motivo por el que este asiento se trata como especial.
+
+  - name: contable_exclusiones_codasi
+    description: >
+      Configuración anual de códigos de asiento (codasi) a excluir del cálculo de
+      GASTOS y DEPRE/AMOR en el estado de resultados (fact_estado_resultados), por
+      corresponder a ajustes puntuales que no deben contarse en esas secciones.
+      tipo_match indica si codasi_patron se compara como prefijo (PREFIJO, LIKE
+      'patron%') o como valor exacto (EXACTO, =). Se debe actualizar cada cierre
+      de año fiscal.
+    columns:
+      - name: anio
+        description: Año fiscal al que aplica la exclusión.
+        tests:
+          - not_null
+      - name: seccion
+        description: "Sección del estado de resultados de la que se excluye el asiento: GASTOS o DEPRE_AMOR."
+        tests:
+          - not_null
+      - name: codasi_patron
+        description: Código de asiento (o prefijo de código) a excluir.
+        tests:
+          - not_null
+      - name: tipo_match
+        description: "Forma de comparar codasi_patron contra el codasi real: PREFIJO (LIKE 'patron%') o EXACTO (=)."
+        tests:
+          - not_null
+      - name: motivo
+        description: Descripción del motivo de la exclusión.
+
   - name: fenix_articulos_corregidos
     description: >
       Artículos de Fenix con correcciones aplicadas en los campos de familia, tipo_plan
@@ -57,6 +110,26 @@ seeds:
         description: Tipo de plan corregido del artículo (por ejemplo, PLAN PREMIUM, PLAN BASICO).
       - name: concepto
         description: Concepto del artículo, indica si incluye firma o no (por ejemplo, CON FIRMA, SIN FIRMA, COMPROBANTES ADICIONALES).
+
+  - name: reasignacion_articulos_comercial
+    description: >
+      Artículos que deben clasificarse en GRUPO COMERCIAL a partir de una fecha
+      determinada, sin necesidad de estar en el seed articulos_comercial ni de
+      pasar por la validación de vendedor. Se usa cuando un artículo cambia de
+      canal (ej. rebranding a un producto propio) y solo las facturas emitidas
+      desde fecha_cambio deben reclasificarse; las anteriores mantienen su
+      clasificación original (ej. GRUPO TERCEROS o GRUPO SECURITY DATA).
+    columns:
+      - name: codigo_articulo
+        description: Código del artículo en Fenix que se reasigna a GRUPO COMERCIAL desde fecha_cambio.
+        tests:
+          - not_null
+      - name: fecha_cambio
+        description: Fecha a partir de la cual las facturas de este artículo se clasifican como COMERCIAL (fecha_emision >= fecha_cambio).
+        tests:
+          - not_null
+      - name: motivo
+        description: Descripción del motivo del cambio de canal del artículo.
 
   - name: reasignacion_comercial
     description: >
@@ -150,6 +223,25 @@ seeds:
           - unique
       - name: motivo
         description: Descripción del motivo del ajuste de período fiscal.
+
+  - name: reasignacion_subtotal
+    description: >
+      Facturas cuyo subtotal_articulo por línea, calculado a partir de
+      cantidad_articulos, valor_unitario y porcentaje_descuento, ya coincide
+      correctamente con el total de la factura en Fenix. En estas facturas el
+      valor de total_sin_iva quedó mal registrado en Fenix (por notas de
+      crédito ingresadas incorrectamente), por lo que la diferencia calculada
+      en fact_facturacion no debe prorratearse como ajuste_centavos: se
+      excluye del CASE de corrección y se conserva el subtotal_articulo
+      calculado tal cual.
+    columns:
+      - name: numero_factura
+        description: Número de factura que se excluye del ajuste proporcional de centavos.
+        tests:
+          - not_null
+          - unique
+      - name: motivo
+        description: Descripción del motivo de la exclusión del ajuste de centavos.
 
   - name: vendedores_agentes
     description: >

@@ -41,6 +41,7 @@ cleaned_facturas AS (
             ELSE TRIM(codven) END
         AS codigo_vendedor,
         emision::date AS fecha_emision,
+        fecha_hora::time AS hora_emision,
         CASE WHEN TRIM(numfac) LIKE 'DV%' THEN TRUE ELSE FALSE END AS is_nc
 
     FROM {{ source("fenix_bronze", "fenix_facturas") }}
@@ -84,14 +85,14 @@ parsed_facturas AS (
         cf_0.total_iva,
         cf_0.codigo_vendedor,
         cf_0.fecha_emision,
+        cf_0.hora_emision,
 
+        -- Acepta typos de Fenix: CODDESCUENTO, COD DESCUENTO, CODESCUENTO, CONDESCUENTO.
+        -- No acepta 'CON DESCUENTO' (texto libre) ni 'CODIGODESCUENTO' (formato 2024).
+        -- Quita la puntuación final ('ALIANZA-SD10,').
         COALESCE(
             NULLIF(
-                split_part(
-                    split_part(cf_0.comentario_2, 'CODDESCUENTO ', 2),
-                    ' ',
-                    1
-                ),
+                RTRIM(substring(cf_0.comentario_2 FROM 'CO(?:D ?D|N?D)ESCUENTO\s+(\S+)'), ',.;'),
                 ''
             ),
             'SIN CODIGO DE DESCUENTO'
@@ -162,6 +163,7 @@ enriched_facturas AS (
             ELSE pf.codigo_vendedor
         END AS codigo_vendedor,
         pf.fecha_emision,
+        pf.hora_emision,
         grupo_vendedor_temp,
         CASE
             WHEN fs_0.id_sucursal IS NOT NULL THEN fs_0.id_sucursal
@@ -196,6 +198,7 @@ SELECT
     total_iva,
     codigo_vendedor,
     fecha_emision,
+    hora_emision,
     id_sucursal,
     grupo_vendedor_temp,
     is_nc

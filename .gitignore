@@ -1,11 +1,27 @@
 .idea/
 .venv
+.env
 # Mac
 .DS_Store
 .claude/
+.idea/
 # Entorno virtual
 .venv/
 
 # Python cache
 __pycache__/
 *.pyc
+
+# dbt build artifacts
+dwh_facturacion_dbt/target/
+dwh_facturacion_dbt/dbt_packages/
+dwh_facturacion_dbt/logs/
+dwh_facturacion_dbt/package-lock.yml
+
+# Logs y respaldos (no versionar)
+*.log
+backup_quanta/
+logs_local_run/
+
+# Todo lo que no ejecuta el DAG (scripts locales, docs, reportes, respaldos, codigo sin uso)
+_otros/

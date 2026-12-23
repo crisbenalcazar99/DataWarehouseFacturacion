@@ -22,6 +22,7 @@ WITH stg_facturas AS (
         comentario_3,
         id_sucursal,
         codigo_descuento,
+        fecha_emision,
         is_nc
     FROM {{ ref('dbt_fenix_facturas')}} ff_0
     WHERE NOT EXISTS (
@@ -35,6 +36,18 @@ notas_credito AS (
     SELECT distinct  codigo_documento
     FROM {{ ref('dbt_fenix_facturas')}}
     WHERE is_nc
+),
+
+-- codigo_descuento de la factura original por codigo_documento, para que las notas de
+-- crédito (is_nc) lo hereden en vez de usar el propio (no siempre replica el de la
+-- factura que anulan, ver herencia análoga en dbt_fact_facturacion.id_codigo/grupo_vendedor)
+codigo_descuento_original AS (
+    SELECT
+        codigo_documento,
+        MAX(codigo_descuento) AS codigo_descuento_original
+    FROM stg_facturas
+    WHERE NOT is_nc
+    GROUP BY codigo_documento
 ),
 
 camunda_dedup AS (
@@ -79,16 +92,28 @@ enriched_facturas AS (
         t_0.comentario_1,
         t_0.comentario_2,
         t_0.comentario_3,
-        t_0.codigo_descuento,
+        CASE
+            WHEN t_0.is_nc AND cdo_0.codigo_descuento_original IS NOT NULL THEN cdo_0.codigo_descuento_original
+            ELSE t_0.codigo_descuento
+        END AS codigo_descuento,
         CASE WHEN nc_0.codigo_documento IS NOT NULL THEN 'ANULADO' ELSE 'FACTURADO' END AS estado_factura,
         CASE
             WHEN fo_0.tipo_venta IS NOT NULL THEN fo_0.tipo_venta
             WHEN dc_0.concepto_2 IS NOT NULL THEN dc_0.concepto_2
-        ELSE NULL END AS tipo_venta
+        ELSE NULL END AS tipo_venta,
+        -- Facturas del seed reasignacion_periodo_fiscal (las mismas que fact_facturacion
+        -- desplaza -1 mes): se etiquetan con el ano fiscal al que se reasignan
+        CASE
+            WHEN rpf_0.numero_factura IS NOT NULL
+            THEN 'PROVISION ' || EXTRACT(YEAR FROM (t_0.fecha_emision - INTERVAL '1 month'))::integer
+            ELSE 'NO'
+        END AS provision
     FROM stg_facturas t_0
     LEFT JOIN notas_credito nc_0 ON t_0.codigo_documento = nc_0.codigo_documento
     LEFT JOIN fenix_dedup fo_0 ON t_0.codigo_documento = fo_0.codigo_documento
     LEFT JOIN {{ref('dbt_dim_codigos')}} dc_0 ON t_0.comentario_3 = dc_0.codigo
+    LEFT JOIN codigo_descuento_original cdo_0 ON t_0.codigo_documento = cdo_0.codigo_documento
+    LEFT JOIN {{ ref('reasignacion_periodo_fiscal') }} rpf_0 ON t_0.numero_factura = rpf_0.numero_factura
 )
 
 SELECT
@@ -101,5 +126,6 @@ SELECT
     comentario_3,
     codigo_descuento,
     estado_factura,
-    tipo_venta
+    tipo_venta,
+    provision
 FROM enriched_facturas

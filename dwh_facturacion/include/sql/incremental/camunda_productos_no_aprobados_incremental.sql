@@ -1,3 +1,4 @@
+SET statement_timeout = 0;
    SELECT
          t.id_tramite,
          u.username AS cedula,
@@ -45,11 +46,13 @@
     	t.fecha_inicio_tramite >= '2024-01-13'
         AND t.estado_registro = TRUE
         AND u.tipo <> 781
-        AND t.id_proceso IN (482, 481, 487, 489, 488)
+        AND t.id_proceso IN (482, 481, 487, 489, 488, 493)
         AND (t.id_tarea NOT IN (620, 621) OR (t.id_tarea  IN (620, 621) AND f.estado_registro = FALSE))
         AND (fs.estado_registro = TRUE OR fs.estado_registro IS NULL)
         and f.factura_externa IS NOT null
         AND f.factura_externa != ''
-        AND f.fecha_factura > :max_incremental_date
+        -- Además de lo nuevo, se releen los trámites que en Bronze siguen con factura
+        -- genérica (888888888888888) para traer el número real cuando Camunda lo asigne.
+        AND (f.fecha_factura > :max_incremental_date OR t.id_tramite = ANY(:tramites_genericos))
    ORDER BY f.fecha_factura ASC
 

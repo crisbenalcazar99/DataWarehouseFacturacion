@@ -3,7 +3,7 @@ from typing import Optional, Type, List, Dict
 from dwh_facturacion.common.session_manager import get_session
 from dwh_facturacion.config.app_config import AppConfig
 from dwh_facturacion.config.logging_pipeline import LoggingPipeline
-from dwh_facturacion.entities.bronze.bronze_grupo_vendedor_entity import BronzeGrupoVendedorEntity
+from dwh_facturacion.entities.bronze.bronze_enccon_entity import BronzeEnconEntity
 from dwh_facturacion.etl.extract.db_extractor import DatabaseExtractor
 from dwh_facturacion.etl.load.db_load import DWBatchedLoader
 from dwh_facturacion.utils.RunMode import RunMode
@@ -14,30 +14,32 @@ from dwh_facturacion.utils.source_spec import SourceSpec
 
 class DatabaseConfig:
     def __init__(self, app_config):
+
         self.db_alias_load: str = app_config.db_alias
-        self.model_class: Type[BronzeGrupoVendedorEntity] = BronzeGrupoVendedorEntity
+        self.model_class: Type[BronzeEnconEntity] = BronzeEnconEntity
         self.mode: ModePersistence = ModePersistence.UPDATE
-        self.conflict_cols: tuple[str, ...] = ('factura_externa', )
-        self.update_cols: tuple[str, ...] = ('update_date', 'username', 'grupo_vendedor', 'fecha_registro')
+        self.conflict_cols: tuple[str, ...] = ('id_codasi', )
+        self.update_cols: tuple[str, ...] = ('codcomp', 'codasi', 'fecasi', 'fecha')
         self.batch_size: int = 6000
         self.commit_per_batch: bool = True
 
 
 class PipelineConfig:
     def __init__(self, app_config):
-        self.pipeline_name: str = "Bronze Grupo Vendedor Entity Pipeline"
+        self.pipeline_name: str = "Bronze Enccon Entity Pipeline"
         self.mode_pipeline: RunMode = app_config.run_mode
+
         self.SOURCE_BY_MODE: Dict[RunMode, List[SourceSpec]] = {
             RunMode.INICIAL: [
-                SourceSpec("camunda", "CAMUNDA", "initialization", "grupo_vendedor.sql")
+                SourceSpec("fenix", "FENIX", "initialization", "enccon.sql")
             ],
             RunMode.INCREMENTAL: [
-                SourceSpec("camunda", "CAMUNDA", "incremental", "camunda_productos_incremental.sql")
+                SourceSpec("fenix", "FENIX", "incremental", "enccon_incremental.sql")
             ]
         }
 
 
-class BronzeGrupoOperadorPipeline:
+class BronzeEnconPipeline:
     def __init__(
             self,
             app_config: AppConfig,
@@ -56,9 +58,9 @@ class BronzeGrupoOperadorPipeline:
 
     def _build_pipeline(self, spec: SourceSpec, sql_text: str, params: Optional[Dict[str, object]]) -> LoggingPipeline:
         steps = [
-            ("Extract Data from CAMUNDA Database",
+            ("Extract Data from Fenix Database",
              DatabaseExtractor(db_alias=spec.db_alias_load, query=sql_text, params=params)),
-            ("Load DatawareHouse Bronze Grupo Operador", DWBatchedLoader(
+            ("Load DataWarehouse Bronze Enccon", DWBatchedLoader(
                 db_alias=self.database_config.db_alias_load,
                 model_class=self.database_config.model_class,
                 mode=self.database_config.mode,

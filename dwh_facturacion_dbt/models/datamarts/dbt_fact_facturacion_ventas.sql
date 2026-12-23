@@ -20,24 +20,33 @@ WITH articulos_filtrados AS (
 
 -- CTE 2: Facturas que contienen al menos 1 artículo SF
 facturas_sf AS (
-    SELECT DISTINCT
+    SELECT
         ff_sf.id_factura,
         dc_sf.vigencia,
         dc_sf.familia_producto,
         dc_sf.plan,
-        dc_sf.concepto_1
+        dc_sf.concepto_1,
+        -- Alguna línea con RUC resuelto = la factura cruzó con Camunda
+        BOOL_OR(ff_sf.tiene_ruc IN ('CON RUC', 'SIN RUC')) AS con_tramite
     FROM {{ref('dbt_fact_facturacion')}}  ff_sf
     JOIN {{ref('dbt_dim_codigos')}}       dc_sf ON ff_sf.id_codigo   = dc_sf.id_codigo
     JOIN {{ref('dbt_dim_facturas')}}      df_0  ON ff_sf.id_factura  = df_0.id_factura
     WHERE dc_sf.familia_producto = 'SISTEMA DE FACTURACION'
       --AND df_0.codigo_factura NOT LIKE 'DV%'
+    GROUP BY
+        ff_sf.id_factura,
+        dc_sf.vigencia,
+        dc_sf.familia_producto,
+        dc_sf.plan,
+        dc_sf.concepto_1
 ),
 
 -- CTE 3: Une facturas SF con el primer artículo que coincida en dimensiones
 facturas_sf_con_articulo AS (
     SELECT
         fsf.id_factura,
-        af.id_articulo AS id_articulo_sf
+        af.id_articulo AS id_articulo_sf,
+        fsf.con_tramite
     FROM facturas_sf fsf
     -- Busca el primer artículo (rn=1) con la misma vigencia/familia/plan/concepto
     JOIN articulos_filtrados af
@@ -54,6 +63,7 @@ fact_pre AS (
         ff.id_factura,
         ff.fecha_emision,
         ff.fecha_emision_fenix,
+        ff.hora_emision_fenix,
         ff.id_cliente,
         ff.id_sucursal,
         ff.id_codigo,
@@ -68,7 +78,14 @@ fact_pre AS (
         END                              AS id_articulo,
         ff.cantidad_articulos,
         ff.valor_unitario,
-        ff.subtotal_articulo
+        ff.subtotal_articulo,
+
+        -- Las líneas que se consolidan en el artículo SF siguen la regla de SF
+        CASE WHEN fsf_a.id_factura IS NOT NULL
+                  AND dc.familia_producto = 'SISTEMA DE FACTURACION'
+             THEN CASE WHEN fsf_a.con_tramite THEN 'CON RUC' ELSE 'SIN INFORMACIÓN' END
+             ELSE ff.tiene_ruc
+        END                              AS tiene_ruc
     FROM {{ref('dbt_fact_facturacion')}}  ff
     JOIN {{ref('dbt_dim_codigos')}}        dc    ON ff.id_codigo  = dc.id_codigo
     LEFT JOIN facturas_sf_con_articulo     fsf_a ON ff.id_factura = fsf_a.id_factura
@@ -79,6 +96,7 @@ stg_fact_facturacion AS (
         id_factura,
         fecha_emision,
         fecha_emision_fenix,
+        hora_emision_fenix,
         id_cliente,
         id_sucursal,
         id_codigo,
@@ -87,12 +105,15 @@ stg_fact_facturacion AS (
         id_articulo,
         cantidad_articulos,
         SUM(valor_unitario)    AS valor_unitario,
-        SUM(subtotal_articulo) AS subtotal_articulo
+        SUM(subtotal_articulo) AS subtotal_articulo,
+        -- Único por factura y artículo; se agrega para no alterar la granularidad de la vista
+        MIN(tiene_ruc)         AS tiene_ruc
     FROM fact_pre
     GROUP BY
         id_factura,
         fecha_emision,
         fecha_emision_fenix,
+        hora_emision_fenix,
         id_cliente,
         id_vendedor,
         id_sucursal,

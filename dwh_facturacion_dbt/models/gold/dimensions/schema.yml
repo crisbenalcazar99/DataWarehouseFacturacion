@@ -208,7 +208,13 @@ models:
           o indicadores de clasificación de venta (`'COMERCIAL'`, `'F.E.F.A.V.'`, etc.).
 
       - name: codigo_descuento
-        description: "Código de descuento extraído del `comentario_2`. Valor `'SIN CODIGO DE DESCUENTO'` si no aplica."
+        description: |
+          Código de descuento extraído del `comentario_2`. Valor `'SIN CODIGO DE DESCUENTO'` si no aplica.
+
+          **Herencia en notas de crédito:** una nota de crédito (`is_nc`) no siempre replica el
+          `codigo_descuento` de la factura que anula. Por eso se usa el `codigo_descuento` de la
+          factura original con el mismo `codigo_documento` en vez del propio; si no existe una
+          factura original (p. ej. fue excluida), se mantiene el valor propio de la NC.
 
       - name: estado_factura
         description: |
@@ -226,6 +232,20 @@ models:
           - `'RENOVACION'`: aprobaciones subsiguientes del mismo producto.
           - Respaldo desde `dbt_dim_codigos.concepto_2` cuando Camunda no tiene información.
           - `NULL` cuando ninguna fuente provee el dato.
+
+      - name: provision
+        description: |
+          Indica si la factura es una provisión de cierre de periodo fiscal.
+
+          - `'PROVISION <año>'` (ej. `'PROVISION 2025'`): el `numero_factura` está en el seed
+            `reasignacion_periodo_fiscal` (las mismas facturas a las que `fact_facturacion`
+            resta 1 mes en `fecha_emision`). El año es el de `fecha_emision - 1 mes`, es
+            decir el periodo fiscal al que se reasigna la factura.
+          - `'NO'`: factura normal.
+        tests:
+          - not_null:
+              config:
+                severity: warn
 
 
   - name: dbt_dim_clientes
@@ -313,7 +333,7 @@ models:
         description: "Familia o categoría del producto (ej. `'FIRMAS ELECTRONICAS'`, `'SISTEMA DE FACTURACION'`)."
 
       - name: atencion
-        description: "Tipo de canal o modalidad de atención del producto. El valor `'CONVENIOS'` filtra productos de convenios institucionales en los datamarts."
+        description: "Tipo de canal o modalidad de atención del producto (ej. `'CONVENIOS'` para productos vendidos bajo convenios institucionales). Los datamarts de convenios no filtran directamente por este campo; usan `dbt_fact_facturacion.grupo_vendedor = 'GRUPO CONVENIOS'`, cuyo cálculo incorpora `atencion = 'CONVENIOS'` (join por `comentario_3 = codigo`) como uno de los criterios que asignan ese grupo."
 
       - name: venta_dirigida
         description: "Segmento de cliente objetivo al que se dirige la venta del producto."
@@ -348,15 +368,39 @@ models:
 
       **Asignación de grupo vendedor** (orden de precedencia):
       1. Reasignación manual (`reasignacion_grupo_vendedor`).
-      2. Distribuidor con indicador de tercero en `comentario_3` (`reasignacion_distribuidores`).
-      3. `'LICENCIAS TELCONET'`: familia `'LICENCIAS'` + cliente del grupo corporativo.
-      4. `'GRUPO TERCEROS'`: `comentario_3` contiene `'TERCER'` + familia FIRMA o SF.
-      5. `'GRUPO DISTRIBUIDORES'`: `comentario_3` contiene `'DISTRIBUI'`.
-      6. `'GRUPO AGENTES'`: factura marcada como de agente o vendedor en `vendedores_agentes`.
-      7. `'GRUPO GEEKTECH'`: cliente con `codigo_cliente = '1792496136'`.
-      8. `'COMERCIAL'`: factura clasificada como comercial por la lógica de `facturas_comercial`.
-      9. `grupo_vendedor_temp` de Camunda (si existe).
-      10. `'GRUPO SECURITY DATA'`: valor por defecto.
+      2. `'COMERCIAL'`: `codigo_descuento` empieza con `'CCQ'` (campaña CCQ: `CCQILI`, `CCQMINI`,
+         `CCQ-SFSINFIRMA2`, ...). Prefijo, no `'%CCQ%'`, para no tomar códigos como `SDCCQ20`.
+      3. `'GRUPO CONVENIOS'`: `codigo_descuento` contiene `'ALIANZA'`, `'COLEGIOABOGADO'`, `'ANAMER'` o `'FEUE'`,
+         o `dim_codigos.atencion = 'CONVENIOS'` (join por `comentario_3 = codigo`).
+      4. Distribuidor con indicador de tercero en `comentario_3` (`reasignacion_distribuidores`).
+      5. `'LICENCIAS TELCONET'`: familia `'LICENCIAS'` + cliente del grupo corporativo.
+      6. `'GRUPO TERCEROS'`: `comentario_3` contiene `'TERCER'` + familia FIRMA o SF.
+      7. `'GRUPO DISTRIBUIDORES'`: `comentario_3` contiene `'DISTRIBUI'`.
+      8. `'GRUPO AGENTES'`: factura marcada como de agente o vendedor en `vendedores_agentes`.
+      9. `'GRUPO GEEKTECH'`: cliente con `codigo_cliente = '1792496136'`.
+      10. `'COMERCIAL'`: factura clasificada como comercial por la lógica de `facturas_comercial`.
+      11. `grupo_vendedor_temp` de Camunda (si existe).
+      12. `'GRUPO SECURITY DATA'`: valor por defecto.
+
+      **Token EPASS 3003 (`codigo_articulo = '120101001'`), desde 2026-09-25:** como paso final,
+      si el RUC del cliente (`dim_clientes.cif`) tiene grupo en `canal_indirecto` para la fecha
+      de la factura, ese grupo reemplaza al calculado por las reglas 1-12 (cualquiera sea). El
+      grupo se resuelve primero con el período de `historial_grupo` vigente
+      (`Fecha_Inicio <= fecha < Fecha_Fin`, o `Fecha_Fin` nula); si ninguno coincide, con el grupo
+      vigente más reciente del RUC en `usuarios`, solo si la factura es posterior a su
+      `Fecha_Registro`. Sin coincidencia se mantiene el grupo calculado.
+
+      **Herencia en notas de crédito:** las reglas 1-12 se calculan por línea usando los comentarios
+      y códigos de descuento del propio documento, que no siempre se replican en la nota de crédito
+      (`is_nc`) asociada. Por eso, para cada línea de una nota de crédito se busca la línea de la
+      factura original con el mismo `codigo_documento` + `id_articulo` (calculada con las reglas
+      1-11) y se usa ese `grupo_vendedor` en vez de recalcularlo; si no hay línea de factura original
+      con ese artículo (p. ej. fue excluida), se mantiene el resultado de las reglas 1-11 para la NC.
+
+      El mismo mecanismo de herencia aplica a `id_codigo`: una nota de crédito toma el `id_codigo`
+      de la línea de la factura original con el mismo `codigo_documento` + `id_articulo` en vez de
+      recalcularlo con sus propios `comentario_3`/`codigo_descuento`; si no hay línea de factura
+      original con ese artículo, se mantiene el cálculo normal (reglas de `id_codigo` de la NC).
     columns:
       - name: id_factura
         description: |
@@ -382,6 +426,30 @@ models:
 
           Se usa para auditoría y para comparar con `fecha_emision` cuando existe un ajuste
           por cierre de período.
+
+      - name: hora_emision_fenix
+        description: |
+          Hora de emisión (tipo TIME, HH:MM:SS) de la factura en Fenix, tomada del campo
+          `fecha_hora` del origen. Acompaña a `fecha_emision_fenix` y no se ve afectada por
+          los ajustes de período fiscal.
+
+      - name: tiene_ruc
+        description: |
+          Indica si la firma o el sistema de facturación vendido es con RUC. Está en la tabla de
+          hechos y no en `dbt_dim_articulos` porque Fenix usa el mismo artículo para firmas con
+          y sin RUC.
+
+          - `'CON RUC'`: firma cuyo trámite de Camunda tiene un RUC de 13 dígitos (si la factura
+            cubre varios, basta con uno), o `'SISTEMA DE FACTURACION'` con trámite en Camunda,
+            aunque el RUC se haya ingresado mal.
+          - `'SIN RUC'`: firma cuyo trámite de Camunda no tiene un RUC válido (nulo, vacío o
+            `'-'`), o firma con vigencia `'1 SEMANA'` o `'1 MES'` (siempre, con o sin trámite).
+          - `'SIN INFORMACIÓN'`: firma o sistema de facturación sin trámite en Camunda (p. ej.
+            Alianza del Valle o recuperación de contraseña).
+          - `'NO VALIDO'`: las demás familias (Datagree, token, contratos, ...), donde el dato
+            no corresponde.
+
+          Las notas de crédito toman el trámite de su factura original por `codigo_documento`.
 
       - name: id_cliente
         description: |
@@ -443,6 +511,11 @@ models:
           2. `'CONVE.FACT.MANUAL'` para facturas de convenio (descuento `'ALIANZA'`).
           3. `'MANUAL.FACT.MANUAL'` como valor por defecto cuando no hay código registrado.
 
+          **Herencia en notas de crédito:** para una nota de crédito (`is_nc`) se usa el `id_codigo`
+          de la línea de la factura original con el mismo `codigo_documento` + `id_articulo` en vez
+          de recalcularlo (ver descripción del modelo), ya que el `comentario_3`/`codigo_descuento`
+          de la NC no siempre replica el de la factura que anula.
+
       - name: cantidad_articulos
         description: "Cantidad de unidades del artículo incluidas en la línea de la factura."
 
@@ -461,8 +534,8 @@ models:
           y metas comerciales.
 
           Valores posibles: `'GRUPO SECURITY DATA'`, `'COMERCIAL'`, `'LICENCIAS TELCONET'`,
-          `'GRUPO TERCEROS'`, `'GRUPO DISTRIBUIDORES'`, `'GRUPO AGENTES'`, `'GRUPO GEEKTECH'`.
-          Ver la descripción del modelo para el orden de precedencia completo.
+          `'GRUPO TERCEROS'`, `'GRUPO DISTRIBUIDORES'`, `'GRUPO AGENTES'`, `'GRUPO GEEKTECH'`,
+          `'GRUPO CONVENIOS'`. Ver la descripción del modelo para el orden de precedencia completo.
 
       - name: descuento_articulo
         description: |
@@ -487,3 +560,41 @@ models:
           Monto de IVA correspondiente a esta línea de factura.
 
           Se calcula como: `ROUND(subtotal_articulo × porcentaje_iva / 100, 2)`.
+
+  - name: dbt_fact_cuentas
+    description: |
+      Estado de resultados mensual por cuenta, construido a partir de la contabilidad
+      de Fenix (`dbt_fenix_rencon` + `dbt_fenix_enccon`) y de `dbt_fact_facturacion`.
+      Reemplaza la query ODBC directa a Fenix64 que antes vivía en Power Query.
+
+      **Cuentas (columna `cuenta`):**
+      - `PROVISIONES` / `REGULACIONES`: asiento(s) de cierre/regulación del año fiscal
+        (identificados por `codasi` en el seed `contable_cuentas_especiales`), con signo
+        invertido respecto al rubro contable. `PROVISIONES` además genera una fila de
+        reversión (signo invertido otra vez, fecha desplazada -1 mes).
+      - `VENTA ACTIVOS`, `COSTOS`, `GASTOS`, `OTROS INGRESOS Y GASTOS`, `DEPRE/AMOR`: suma
+        de rubros por clase de cuenta contable (`codigo_cuenta`). En diciembre, si el año
+        tiene un asiento de cierre definido (`contable_cuentas_especiales`, sección
+        `CIERRE_DICIEMBRE`), el total del mes se recalcula como
+        `importe del asiento de cierre − suma de todos los rubros del mes`, igual que en
+        la query original. `GASTOS` y `DEPRE/AMOR` además excluyen los `codasi` marcados
+        en el seed `contable_exclusiones_codasi` (por año, con match exacto o por prefijo).
+      - `INGRESOS`: no viene de contabilidad, es `SUM(subtotal_articulo)` de
+        `dbt_fact_facturacion` agrupado por `fecha_emision`.
+
+      Solo incluye contabilidad desde 2024-01-01 (carga del bronze). No filtra por año
+      superior: años futuros entran automáticamente sin tocar este modelo, a diferencia
+      de la query original que tenía la lista de años hardcodeada.
+    columns:
+      - name: fecha
+        description: Fecha del rubro contable (o de emisión, para INGRESOS).
+        tests:
+          - not_null
+      - name: valor
+        description: Monto del rubro, ya con el signo/ajuste aplicado según la cuenta.
+        tests:
+          - not_null
+      - name: cuenta
+        description: "Categoría del estado de resultados: PROVISIONES, REGULACIONES, VENTA ACTIVOS, COSTOS, GASTOS, OTROS INGRESOS Y GASTOS, DEPRE/AMOR o INGRESOS."
+        tests:
+          - not_null

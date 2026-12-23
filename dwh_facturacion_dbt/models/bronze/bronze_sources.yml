@@ -308,6 +308,64 @@ sources:
           - name: vigencia
             description: Periodo de vigencia o validez del producto.
 
+      # ==========================================
+      # TABLA: RENCON (RUBROS DE ASIENTOS CONTABLES)
+      # ==========================================
+      - name: fenix_rencon
+        description: >
+          Rubros/detalle de asientos contables del sistema Fenix (security_data.rencon).
+          Alimenta el estado de resultados. La carga incremental funciona con id_sec
+          (autoincrement en origen) y no con fecasi, porque fecasi es la fecha contable
+          y puede venir retroactiva en correcciones/ajustes. Solo se carga historia desde
+          el 2024-01-01 (fecasi), no el histórico completo del origen.
+        columns:
+          - name: id_sec
+            description: "Llave primaria autogenerada en el origen (Fenix)."
+            tests:
+              - unique
+              - not_null
+          - name: creation_date
+            description: "Metadato: Fecha y hora de inserción en la capa Bronze."
+          - name: codcomp
+            description: "Código de la compañía/empresa asociada al asiento."
+          - name: codcta
+            description: "Código de cuenta contable del rubro. El primer dígito indica la clase de cuenta (4=ingresos, 5=costos, 6=gastos, 7=otros ingresos/egresos)."
+          - name: importe
+            description: "Monto del rubro contable."
+          - name: codasi
+            description: "Código del asiento contable al que pertenece el rubro (Clave foránea hacia fenix_enccon.codasi)."
+          - name: fecasi
+            description: "Fecha contable del asiento."
+          - name: origen
+            description: "Módulo/origen del sistema que generó el asiento."
+
+      # ==========================================
+      # TABLA: ENCCON (ENCABEZADOS DE ASIENTOS CONTABLES)
+      # ==========================================
+      - name: fenix_enccon
+        description: >
+          Encabezados de asientos contables del sistema Fenix (security_data.enccon).
+          Alimenta el estado de resultados junto con fenix_rencon. La carga incremental
+          funciona con la columna fecha (timestamp de auditoría con ON UPDATE, a diferencia
+          de rencon sí captura modificaciones posteriores del asiento, ej. verificación/cierre).
+          Solo se carga historia desde el 2024-01-01 (fecasi), no el histórico completo del origen.
+        columns:
+          - name: id_codasi
+            description: "Llave primaria autogenerada en el origen (Fenix)."
+            tests:
+              - unique
+              - not_null
+          - name: creation_date
+            description: "Metadato: Fecha y hora de inserción en la capa Bronze."
+          - name: codcomp
+            description: "Código de la compañía/empresa asociada al asiento."
+          - name: codasi
+            description: "Código único del asiento contable (Clave foránea desde fenix_rencon.codasi)."
+          - name: fecasi
+            description: "Fecha contable del asiento."
+          - name: fecha
+            description: "Fecha y hora de inserción/última modificación del asiento en el origen (Fenix). Usada como cursor incremental."
+
   - name: camunda_bronze
     schema: analytics_bronze
     description: >
@@ -391,6 +449,50 @@ sources:
 
           - name: fecha_factura
             description: Fecha de emisión de la factura vinculada al trámite de firma digital.
+
+  - name: canal_indirecto
+    schema: canal_indirecto
+    description: >
+      Esquema del portal/app de canal indirecto (terceros, distribuidores) donde se registran
+      solicitudes de usuarios y su historial de cambio de grupo comercial. Desde 2026-09-25 se usa
+      en `dbt_fact_facturacion` para reasignar `grupo_vendedor` de las líneas del token EPASS 3003
+      (120101001) al grupo de canal_indirecto vigente en la fecha de la factura.
+    tables:
+      - name: usuarios
+        description: >
+          Log de solicitudes de usuarios del canal indirecto. NO es una fila por RUC: un mismo
+          RUC puede tener múltiples solicitudes (`ID_Origen`) a lo largo del tiempo. El registro
+          "vigente" de un RUC es el de `Fecha_Fin IS NULL` con el `Fecha_Registro` más reciente.
+        columns:
+          - name: ID_Origen
+            description: "Identificador único de la solicitud/usuario."
+          - name: RUC
+            description: "RUC/cédula del usuario, cruza con dim_clientes.cif."
+          - name: Grupo
+            description: "Grupo comercial asignado a esta solicitud (ej. GRUPO TERCEROS, GRUPO DISTRIBUIDORES)."
+          - name: Estado
+            description: "Estado de la solicitud (Activo, Desactivo, Bloqueado, etc.)."
+          - name: Fecha_Registro
+            description: "Fecha de creación de la solicitud."
+          - name: Fecha_Fin
+            description: "Fecha de finalización de la solicitud. NULL indica que sigue vigente."
+
+      - name: historial_grupo
+        description: >
+          Historial de cambios de grupo comercial por período para una solicitud (`ID_Origen`,
+          FK hacia `usuarios.ID_Origen`). Permite saber qué grupo tenía asignado un usuario en
+          una fecha específica (ej. GRUPO TERCEROS hasta cierta fecha, luego GRUPO DISTRIBUIDORES).
+        columns:
+          - name: Id_Historial
+            description: "Identificador único del registro de historial."
+          - name: ID_Origen
+            description: "FK hacia usuarios.ID_Origen."
+          - name: Grupo
+            description: "Grupo comercial vigente durante este período."
+          - name: Fecha_Inicio
+            description: "Fecha de inicio del período con este grupo."
+          - name: Fecha_Fin
+            description: "Fecha de fin del período. NULL indica que el período sigue abierto."
 
   - name: features_by_code
     schema: analytics_features
