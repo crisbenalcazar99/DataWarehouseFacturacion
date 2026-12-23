@@ -433,6 +433,24 @@ models:
           `fecha_hora` del origen. Acompaña a `fecha_emision_fenix` y no se ve afectada por
           los ajustes de período fiscal.
 
+      - name: tiene_ruc
+        description: |
+          Indica si la firma o el sistema de facturación vendido es con RUC. Está en la tabla de
+          hechos y no en `dbt_dim_articulos` porque Fenix usa el mismo artículo para firmas con
+          y sin RUC.
+
+          - `'CON RUC'`: firma cuyo trámite de Camunda tiene un RUC de 13 dígitos (si la factura
+            cubre varios, basta con uno), o `'SISTEMA DE FACTURACION'` con trámite en Camunda,
+            aunque el RUC se haya ingresado mal.
+          - `'SIN RUC'`: firma cuyo trámite de Camunda no tiene un RUC válido (nulo, vacío o
+            `'-'`), o firma con vigencia `'1 SEMANA'` o `'1 MES'` (siempre, con o sin trámite).
+          - `'SIN INFORMACIÓN'`: firma o sistema de facturación sin trámite en Camunda (p. ej.
+            Alianza del Valle o recuperación de contraseña).
+          - `'NO VALIDO'`: las demás familias (Datagree, token, contratos, ...), donde el dato
+            no corresponde.
+
+          Las notas de crédito toman el trámite de su factura original por `codigo_documento`.
+
       - name: id_cliente
         description: |
           Clave surrogate del cliente asociado a la factura. Permite relacionar la tabla de

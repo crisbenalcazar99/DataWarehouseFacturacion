@@ -108,6 +108,12 @@ models:
       - name: subtotal_articulo
         description: "Suma del subtotal de todas las líneas agrupadas por factura y artículo representativo."
 
+      - name: tiene_ruc
+        description: |
+          `'CON RUC'`, `'SIN RUC'`, `'SIN INFORMACIÓN'` o `'NO VALIDO'`; ver
+          `dbt_fact_facturacion.tiene_ruc`. Las líneas consolidadas en el artículo `SF.MAN.*` son
+          `'CON RUC'` si la factura tiene trámite en Camunda y `'SIN INFORMACIÓN'` si no.
+
 
   - name: dbt_fact_facturacion_convenios
     description: |

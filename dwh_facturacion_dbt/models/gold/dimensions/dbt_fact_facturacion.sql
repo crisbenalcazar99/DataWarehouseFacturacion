@@ -115,6 +115,20 @@ canal_indirecto_por_documento AS (
     )
 ),
 
+-- RUC del trámite de Camunda por documento, para tiene_ruc. Se toma de la factura original
+-- (NOT is_nc), así que la nota de crédito lo hereda por codigo_documento. Un RUC válido tiene
+-- 13 dígitos: Camunda guarda también vacío y '-' cuando la persona natural no tiene. Si la
+-- factura cubre varios trámites, basta con que uno tenga RUC.
+ruc_camunda_por_documento AS (
+    SELECT
+        f_0.codigo_documento,
+        COALESCE(BOOL_OR(co_0.ruc ~ '^[0-9]{13}$'), FALSE) AS con_ruc
+    FROM {{ref('dbt_fenix_facturas')}} f_0
+    JOIN {{ref('dbt_camunda_operatividad')}} co_0 ON f_0.numero_factura = co_0.numero_factura
+    WHERE NOT f_0.is_nc
+    GROUP BY f_0.codigo_documento
+),
+
 stg_fact_facturacion AS (
     SELECT
         df_0.id_factura,
@@ -174,7 +188,21 @@ stg_fact_facturacion AS (
 --                AND f_0.fecha_emision BETWEEN vc_0.fecha_inicio and  vc_0.fecha_fin AND f_0.comentario_2 NOT LIKE '%RENOVACION%' THEN 'COMERCIAL'
             WHEN f_0.grupo_vendedor_temp IS NOT NULL then grupo_vendedor_temp
             ELSE 'GRUPO SECURITY DATA'
-        END AS grupo_vendedor
+        END AS grupo_vendedor,
+
+        -- Solo aplica a FIRMAS y SF; el resto es NO VALIDO. Las firmas de 1 semana y 1 mes
+        -- nunca llevan RUC, así que no dependen de Camunda. SF siempre lo lleva: con trámite es
+        -- CON RUC aunque el número se haya ingresado mal.
+        CASE
+            WHEN da_0.familia = 'FIRMAS ELECTRONICAS' AND da_0.vigencia IN ('1 SEMANA', '1 MES') THEN 'SIN RUC'
+            WHEN da_0.familia IN ('FIRMAS ELECTRONICAS', 'SISTEMA DE FACTURACION') THEN
+                CASE
+                    WHEN rcd_0.codigo_documento IS NULL THEN 'SIN INFORMACIÓN'
+                    WHEN da_0.familia = 'SISTEMA DE FACTURACION' OR rcd_0.con_ruc THEN 'CON RUC'
+                    ELSE 'SIN RUC'
+                END
+            ELSE 'NO VALIDO'
+        END AS tiene_ruc
 
 
     FROM {{ref('dbt_fenix_facturas')}} f_0
@@ -192,6 +220,7 @@ stg_fact_facturacion AS (
     --LEFT JOIN {{ref('vendedores_comercial')}} vc_0 ON dv_0.codigo_vendedor = vc_0.codigo_vendedor
     LEFT JOIN facturas_comercial fc_0 on f_0.codigo_documento = fc_0.codigo_documento
     LEFT JOIN facturas_agentes fa_0 on f_0.codigo_documento = fa_0.codigo_documento
+    LEFT JOIN ruc_camunda_por_documento rcd_0 ON f_0.codigo_documento = rcd_0.codigo_documento
     LEFT JOIN {{ref('reasignacion_grupo_vendedor')}} rgv_0 ON f_0.codigo_documento = rgv_0.codigo_documento
     LEFT JOIN {{ref('reasignacion_distribuidores')}} rd_0 ON dc_0.codigo_cliente = rd_0.codigo_cliente AND f_0.fecha_emision >= rd_0.fecha_cambio
     WHERE NOT EXISTS (
@@ -256,7 +285,8 @@ stg_fact_facturacion_nc AS (
         CASE
             WHEN sff.is_nc AND gvo.grupo_vendedor_original IS NOT NULL THEN gvo.grupo_vendedor_original
             ELSE sff.grupo_vendedor_final
-        END AS grupo_vendedor
+        END AS grupo_vendedor,
+        sff.tiene_ruc
     FROM stg_fact_facturacion_canal sff
     LEFT JOIN grupo_vendedor_original gvo
         ON sff.codigo_documento = gvo.codigo_documento
@@ -329,7 +359,8 @@ stg_fact_subtotal AS (
     --  Validación (debería dar 0 o muy cercano)
     --  SUM(subtotal_articulo + ajuste_centavos) OVER (PARTITION BY id_factura) - total_sin_iva AS residuo_control,
         grupo_vendedor,
-        descuento_articulo
+        descuento_articulo,
+        tiene_ruc
     FROM stg_fact_facturacion_redondeo
 ),
 stg_fact_iva_articulo AS (
@@ -357,6 +388,7 @@ SELECT
     subtotal_articulo,
     total_iva,
     fecha_emision_fenix,
-    hora_emision_fenix
+    hora_emision_fenix,
+    tiene_ruc
 
 FROM stg_fact_iva_articulo
